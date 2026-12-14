@@ -1,0 +1,174 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        (
+          request.auth.token.email == 'kramsujith.usa@gmail.com' ||
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSavedItinerary(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'destination', 'audience', 'briefText', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'title', 'destination', 'audience', 'briefText', 'createdAt']) &&
+        data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.destination in ['Singapore', 'Dubai', 'Singapore + Dubai'] &&
+        data.audience in ['Couples', 'Indian Travellers & Families', 'Solo Travellers'] &&
+        data.briefText is string && data.briefText.size() >= 1 && data.briefText.size() <= 30000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidContactInquiry(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'email', 'destination', 'message', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'email', 'destination', 'message', 'createdAt']) &&
+        data.ownerId is string && data.ownerId == userId && isValidId(data.ownerId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.destination in ['Singapore', 'Dubai', 'Singapore + Dubai'] &&
+        data.message is string && data.message.size() >= 5 && data.message.size() <= 3000 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidKnowledgeDoc(data, docId) {
+      return data.keys().hasAll(['docId', 'title', 'destinationTag', 'fileName', 'chunkCount', 'uploadedBy', 'createdAt']) &&
+        data.keys().hasOnly(['docId', 'title', 'destinationTag', 'fileName', 'chunkCount', 'uploadedBy', 'createdAt']) &&
+        data.docId is string && data.docId == docId && isValidId(data.docId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.destinationTag in ['Singapore', 'Dubai', 'General'] &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 180 &&
+        data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 200 &&
+        data.uploadedBy is string && data.uploadedBy == request.auth.uid && isValidId(data.uploadedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        data.uid is string && data.uid == adminUid && isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    // Collection-group admin read access for dashboard oversight
+    match /{path=**}/itineraries/{itineraryId} {
+      allow get, list: if isAdmin();
+    }
+
+    match /{path=**}/inquiries/{inquiryId} {
+      allow get, list: if isAdmin();
+    }
+
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || isVerifiedOwner(adminUid));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid) &&
+        isAdmin() &&
+        isValidAdminRecord(incoming(), adminUid) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    match /knowledge_docs/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(docId) &&
+        isAdmin() &&
+        isValidKnowledgeDoc(incoming(), docId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isVerifiedOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isVerifiedOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+
+      match /itineraries/{itineraryId} {
+        allow get: if isValidId(userId) && isValidId(itineraryId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) &&
+          ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || isAdmin());
+        allow create: if isValidId(userId) &&
+          isValidId(itineraryId) &&
+          isVerifiedOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          isValidSavedItinerary(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) &&
+          isValidId(itineraryId) &&
+          (isVerifiedOwner(userId) || isAdmin()) &&
+          existing().ownerId == userId;
+      }
+
+      match /inquiries/{inquiryId} {
+        allow get: if isValidId(userId) && isValidId(inquiryId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) &&
+          ((isVerifiedOwner(userId) && existing().ownerId == request.auth.uid) || isAdmin());
+        allow create: if isValidId(userId) &&
+          isValidId(inquiryId) &&
+          isVerifiedOwner(userId) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          isValidContactInquiry(incoming(), userId) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(inquiryId) && isAdmin();
+      }
+    }
+  }
+}
